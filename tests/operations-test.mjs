@@ -1,0 +1,55 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+const data=JSON.parse(fs.readFileSync(new URL('../data/national.json',import.meta.url),'utf8'));
+const html=fs.readFileSync(new URL('../src/operations.html',import.meta.url),'utf8');
+const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+new vm.Script(script);
+assert.equal(data.trains.length,5208);
+assert.equal(data.stations.length,8990);
+assert.equal(data.trains.reduce((n,t)=>n+t[7].length,0),416637);
+assert.equal(new Set(data.trains.map(t=>t[0])).size,data.trains.length);
+assert.equal(new Set(data.stations.map(s=>s[0])).size,data.stations.length);
+for(const t of data.trains){assert.ok(t[7].length);for(const row of t[7])assert.ok(data.stations[row[0]],'Every route entry references a valid station')}
+const mockElement=()=>({innerHTML:'',textContent:'',style:{},classList:{add(){},remove(){},toggle(){}},addEventListener(){},querySelector(){return null},getBoundingClientRect(){return {width:0,height:0}}});
+const elements=new Map([['rail-db',{textContent:JSON.stringify(data)}]]),storage=new Map();
+const ctx=vm.createContext({console,Date,Math,Number,JSON,Array,Object,String,URL,Map,Set,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},document:{getElementById:id=>{if(!elements.has(id))elements.set(id,mockElement());return elements.get(id)},querySelectorAll:()=>[],addEventListener(){}},window:{addEventListener(){}},setTimeout:()=>1,clearTimeout(){},requestAnimationFrame(){}});
+vm.runInContext(script.replace(/render\(\);requestAnimationFrame\(sampleTick\);\s*$/,''),ctx);
+const run=s=>vm.runInContext(s,ctx);
+assert.equal(run('defs.length'),6);
+assert.equal(run('allTrains.length'),5208);
+assert.equal(run('allStations.length'),8990);
+assert.equal(run('route.t[0]'),'12301');
+assert.equal(run('route.total'),1447);
+assert.equal(run('state.running'),false);
+assert.equal(run('records.length'),0);
+assert.equal(run("findTrains({...directory,q:'12301'}).length"),1);
+assert.ok(run("findTrains({...directory,from:'HWH',to:'NDLS'}).length")>0);
+assert.ok(run("findTrains({...directory,via:'HWH'}).length")>0);
+assert.ok(run("findStations({...stationsFilter,q:'Howrah'}).length")>0);
+assert.equal(run('findTrains({...directory}).length'),5208);
+assert.equal(run('findStations({...stationsFilter}).length'),8990);
+const quality=run('allTrains.map(t=>routeModel(t)).reduce((n,r)=>n+(!r.total?1:0),0)');
+console.log('Routes without sufficient distance information:',quality);
+assert.ok(run('route.km.every((v,i,a)=>i===0||v>=a[i-1])'));
+assert.equal(run('route.km.at(-1)'),routeTotal());
+function routeTotal(){return run('route.total')}
+assert.equal(run('routePosition(route.total*1000).progress'),100);
+run("state.samples=0;state.distance=0;appendSample(measurement(.25),.25,'simulated',false);appendSample(measurement(.5),.5,'simulated',false)");
+assert.equal(run('state.distance'),.5);
+assert.equal(run('state.raw[0].trainNumber'),'12301');
+run("state.scenario='gauge';state.scenarioUntil=Date.now()+10000;appendSample(measurement(.75),.75,'simulated')");
+assert.ok(run("records.some(a=>a.name==='Gauge deviation' && a.severity==='critical' && a.trainNumber==='12301')"));
+assert.equal(run("status('geometry')"),'critical');
+assert.throws(()=>run('validateRecord({chainage:12})'),/Missing or invalid measurement/);
+assert.throws(()=>run('validateRecord({chainage:12,...base,speed:201})'),/outside supported/);
+assert.doesNotThrow(()=>run('validateRecord({chainage:12,...base})'));
+run("state.mode='external';state.connected=false;");
+assert.equal(run("status('geometry')"),'offline');
+run("state.mode='sim';state.scenario=null;");
+for(const p of ['nationalPage()','stationPage()','routeDetailPage()','overview()','detailPage("geometry")','detailPage("wear")','detailPage("accel")','detailPage("clearance")','detailPage("components")','detailPage("vision")','alertsPage()','maintenancePage()','analyticsPage()','reportsPage()','settingsPage()']){
+ const markup=run(p);assert.ok(markup.includes('<h1>'),p);
+}
+assert.ok(run("csv([{name:'=1+1',value:2}])").includes("'=1+1"));
+assert.ok(run("JSON.parse(localStorage.getItem('bharat-railways-v4:alerts')).length")>=1);
+console.log('PASS: all dataset records and route references; national search, station index, estimated route geometry, distance sampling and train-tagged defect rules, all 15 generated views, telemetry schema and persistence.');
